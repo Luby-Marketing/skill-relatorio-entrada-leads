@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.0 (30/12/2026)
+
+A regra de teste passa a pegar sondagem de formulário (pentest, scanner ou robô). Em 19 e 25/12/2026, 22 envios desse tipo passaram como leads reais.
+
+- **Terceira regra, sondagem**: e-mail inválido ou de domínio reservado, "probe" no nome ou no e-mail, injeção de template, payload de ataque ou endereço de rede interna. E-mail com erro de digitação de provedor comum continua como real.
+- **Teste do time com e-mail pessoal**: empresa "teste", `utm_source=qa` ou mensagem que é só "teste".
+- `totais` ganha `testes_sonda` e `testes_so_sonda`. `testes_suspeitos` agora vem agrupado por tabela e dia, com `no_crm` (quantas foram para o HubSpot), porque num pentest passam de 80 linhas.
+- Uma comparação nula não faz mais a linha sumir dos testes e dos reais ao mesmo tempo.
+- Conferido no histórico inteiro: 33 linhas deixam de contar como reais, todas de teste. De 30/11 a 30/12/2026, os reais passam de 81 para 56.
+
 ## 1.3.0 (18/11/2026)
 
 Mais campos do `raw_payload` nas linhas reais, compactos e omitidos quando vazios. A regra de teste não mudou: os totais de reais por tabela são os mesmos da 1.2.0 (conferido em 11 a 17/11/2026 e em outubro/2026).

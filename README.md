@@ -19,7 +19,7 @@ O relatório conta **pessoas**, não linhas: quem preencheu o formulário e tamb
 Desde a versão 1.2.0, a skill lê o `raw_payload` dos leads:
 
 - **Origem pelo último toque.** As colunas `utm_*` e `gclid` guardam o primeiro toque; o clique que levou ao lead está na jornada de navegação (`raw_payload.journey.last`, gravada desde 29/10/2026). Com jornada, a origem é o último toque, e o relatório mostra "chegou por X, converteu por Y" quando os dois diferem, com as visitas, os dias até o lead e o caminho (ex.: "google/cpc → direct ×2 → chatgpt.com"). Sem jornada, a origem sai das colunas, como antes.
-- **Teste por duas regras.** Padrão de texto (e-mail, nome, página) ou marca no payload (`is_test` etc.). Muitos testes chegam com `is_test = false`, então as duas se somam.
+- **Teste por três regras.** Padrão de texto (e-mail, nome, página), marca no payload (`is_test` etc.) ou sondagem (pentest, scanner ou robô testando o formulário, desde a 1.4.0). Muitos testes chegam com `is_test = false`, então as três se somam.
 - **Qualificação com o que o formulário gravou**: empresa, cargo, setor, site ou perfil (agents.luby.co e legacybusters.com se distinguem pelo `profile`), sinais de produto (X-Ray, calculadora, agentes, ebook) e aparelho.
 
 A versão 1.3.0 traz mais do `raw_payload`, sempre em strings curtas:

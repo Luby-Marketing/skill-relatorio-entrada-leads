@@ -9,7 +9,7 @@
 -- Devolve um JSON com estas chaves:
 --   rastreamento      última data com clique de anúncio e com UTM em cada tabela, em todo o histórico
 --   totais            linhas, testes (por regra) e reais por tabela, mais a cobertura da jornada
---   testes_suspeitos  linhas de teste com cara de sondagem externa (para a seção de limitações)
+--   testes_suspeitos  sondagens (pentest, scanner, robô) por tabela e dia, com quantas foram para o CRM
 --   pessoas           uma linha por pessoa real do período (juntada por e-mail): formulário e agendamento
 --                     (em todo o histórico) e a jornada de navegação (primeiro toque mais antigo, último
 --                     toque do lead mais recente, visitas)
@@ -30,9 +30,11 @@
 --                no agendamento o fuso é o da reunião e já vem em reuniao, então fica de fora)
 --   aviso_fuso   fuso que não combina com o mercado (só aviso para conferência; não muda a regra de teste)
 --
--- Teste = regra de texto (e-mail, nome, página) OU marca no raw_payload (is_test, integration_test ou
--- smoke_test = true, ou as chaves teste/sonda preenchidas). As duas se somam: há testes feitos sem
--- ?integration_test=true que só a regra de texto pega.
+-- Teste = regra de texto (e-mail, nome, página, empresa "teste", utm_source=qa, mensagem só "teste") OU marca
+-- no raw_payload (is_test, integration_test ou smoke_test = true, ou as chaves teste/sonda preenchidas) OU
+-- sondagem (e-mail inválido ou reservado, "probe", injeção de template como {{7*7}} ou <%= %>, payload de
+-- ataque, endereço de rede interna). As três se somam: há testes feitos sem ?integration_test=true, e as
+-- sondagens de 19 e 25/12/2026 passaram pelas duas primeiras regras.
 --
 -- Primeiro e último toque: as colunas utm_*, gclid etc. e o raw_payload.attribution guardam o PRIMEIRO
 -- toque. O último toque (o clique que levou ao lead) está em raw_payload.journey.last (jornada v2, desde
@@ -95,11 +97,21 @@ p as (
   from u, lateral (select case when jsonb_typeof(u.j->'raw_payload') = 'object'
                                then u.j->'raw_payload' else '{}'::jsonb end rp) x
 ),
-base as (
+base0 as (
   select p.*, to_char(created_at at time zone 'America/Sao_Paulo','DD/MM HH24:MI') quando_brt,
     (email ilike '%@luby.co%' or email ilike '%example.com' or email ilike '%test%'
      or email ilike '%yopmail%' or email ilike 'recon%' or nome ilike '%test%' or nome like '{{%'
-     or coalesce(pagina,'') ~* '(smoke_test|integration_test|test\.luby\.co|72\.61\.13\.41|estudio-teste|meet-with-karime)') teste_texto,
+     or coalesce(pagina,'') ~* '(smoke_test|integration_test|test\.luby\.co|72\.61\.13\.41|estudio-teste|meet-with-karime)'
+     -- teste do time com e-mail pessoal: empresa "teste", utm_source=qa ou mensagem que é só "teste"
+     or coalesce(empresa_f,'') ~* '^\s*testes?\s*$' or lower(coalesce(utm_source,'')) = 'qa'
+     or coalesce(msg,'') ~* '(^|\n)\s*teste+\s*$') teste_texto,
+    -- sondagem: pentest, scanner ou robô testando o formulário
+    ((em_f <> '' and em_f !~ '^[^@\s<>"\[\]{}]+@[^@\s<>"\[\]{}]+\.[a-z]{2,}$'
+        and em_f !~ '(gmail|hotmail|outlook|yahoo|icloud|\.com|@com|\.br)')  -- e-mail inválido, mas preserva quem errou a digitação
+     or em_f ~ '(\.(invalid|test|localhost|example)$|^[a-z]@[a-z]\.[a-z]{2,3}$|^probe|@probe\.)' or nome ~* '^probe'
+     or concat_ws(' ', nome, em_f, empresa_f, pagina) ~ '(\{\{|\$\{|#\{|<%|\{%)'
+     or concat_ws(' ', nome, em_f, empresa_f, pagina, msg) ~* '(<script|onerror\s*=|pg_sleep|union\s+select|sstibase|sqlmap|/etc/passwd|\mssrf\M)'
+     or concat_ws(' ', empresa_f, pagina, msg) ~* 'https?://(localhost|127\.|10\.\d+\.|192\.168\.|169\.254\.)') teste_sonda,
     (coalesce(rp->>'is_test','') = 'true' or coalesce(rp->>'integration_test','') = 'true'
      or coalesce(rp->>'smoke_test','') = 'true'
      or coalesce(rp->>'teste','') <> '' or coalesce(rp->>'sonda','') <> '') teste_payload,
@@ -129,7 +141,13 @@ base as (
                           case when jr->'last'->>'fbclid' is not null then 'meta' end,
                           case when jr->'last'->>'msclkid' is not null then 'microsoft' end), '') clique_pago_ultimo,
     coalesce(jr->'first'->>'ts', jr->>'created') primeiro_ts_jornada
-  from p
+  from p, lateral (select lower(trim(coalesce(p.email,''))) em_f,
+    coalesce(nullif(p.j->>'company',''), nullif(p.j->>'company_name',''), nullif(p.rp->>'company',''),
+             nullif(p.rp->>'empresa',''), nullif(p.rp->>'company_name','')) empresa_f) ef
+),
+base as (
+  -- coalesce: sem ele, uma comparação nula faria a linha sumir tanto dos testes quanto dos reais
+  select b.*, coalesce(teste_texto, false) or coalesce(teste_payload, false) or coalesce(teste_sonda, false) teste from base0 b
 ),
 f as (
   select * from base
@@ -278,7 +296,7 @@ fr as (
             from (select case when jsonb_typeof(rp->'calculator') = 'object' and rp->'calculator' <> '{}' then rp->'calculator' end c,
                          case when mercado = 'US' then '$' else 'R$ ' end cur) cc) a,
            lateral (select 'calculadora: '||calc_agents_v calc_agents) b) cz
-  where not (teste_texto or teste_payload)
+  where not teste
 ),
 historico as (
   -- Tudo o que cada e-mail real já fez, em qualquer data
@@ -293,7 +311,7 @@ historico as (
     -- primeiro toque mais antigo da pessoa (em todo o histórico com jornada)
     (array_agg(primeiro_toque order by primeiro_ts_jornada::timestamptz) filter (where primeiro_toque is not null))[1] primeiro_toque,
     min(primeiro_ts_jornada::timestamptz) primeiro_ts_jornada
-  from base where not (teste_texto or teste_payload) and coalesce(trim(email),'') <> ''
+  from base where not teste and coalesce(trim(email),'') <> ''
   group by 1
 ),
 pessoas as (
@@ -320,24 +338,27 @@ select json_build_object(
        to_char(max(created_at) filter (where clique_pago <> '') at time zone 'America/Sao_Paulo','DD/MM/YYYY') ultimo_clique_pago,
        to_char(max(created_at) filter (where clique_pago_ultimo is not null) at time zone 'America/Sao_Paulo','DD/MM/YYYY') ultimo_clique_pago_jornada,
        to_char(max(created_at) filter (where utm_source is not null) at time zone 'America/Sao_Paulo','DD/MM/YYYY') ultima_utm
-     from base where not (teste_texto or teste_payload) group by tbl) r),
+     from base where not teste group by tbl) r),
   -- testes_texto e testes_payload se sobrepõem; testes_so_payload = os que só a marca no payload pegou
   'totais', (select json_agg(t) from (
      select tbl, count(*) total,
-       count(*) filter (where teste_texto or teste_payload) testes,
+       count(*) filter (where teste) testes,
        count(*) filter (where teste_texto) testes_texto,
        count(*) filter (where teste_payload) testes_payload,
        count(*) filter (where teste_payload and not teste_texto) testes_so_payload,
-       count(*) filter (where not (teste_texto or teste_payload)) reais,
-       count(*) filter (where not (teste_texto or teste_payload) and jr is not null) reais_com_jornada,
-       count(*) filter (where not (teste_texto or teste_payload) and primeiro_toque is distinct from ultimo_toque
+       count(*) filter (where teste_sonda) testes_sonda,
+       count(*) filter (where teste_sonda and not coalesce(teste_texto,false) and not coalesce(teste_payload,false)) testes_so_sonda,
+       count(*) filter (where not teste) reais,
+       count(*) filter (where not teste and jr is not null) reais_com_jornada,
+       count(*) filter (where not teste and primeiro_toque is distinct from ultimo_toque
                           and jr is not null) reais_primeiro_dif_ultimo
      from f group by tbl order by tbl) t),
+  -- sondagens agrupadas por tabela e dia (num pentest passam de 80 linhas); no_crm = quantas foram para o HubSpot
   'testes_suspeitos', (select json_agg(s) from (
-     select tbl, quando_brt, nome, email, pagina, crm_sync from f
-     where (teste_texto or teste_payload)
-       and (nome like '{{%' or email ilike '%yopmail%' or email ilike 'recon%'
-            or email ilike '%example.com' or email = 'test@test.com')) s),
+     select tbl, left(quando_brt, 5) dia, count(*) linhas, count(*) filter (where crm_sync = 'true') no_crm,
+       min(left(nome, 40)) exemplo_nome, min(left(email, 50)) exemplo_email from f
+     where teste_sonda or (teste and (email ilike '%yopmail%' or email ilike 'recon%'))
+     group by 1, 2 order by 2, 1) s),
   'pessoas', (select jsonb_agg(jsonb_strip_nulls(to_jsonb(x)) - 'ord' order by x.ord desc) from (
      select pe.primeiro_ts ord, pe.nome, pe.em email,
        case when h.n_formularios > 0 and h.n_agendamentos > 0 then 'Formulário + agendamento'
